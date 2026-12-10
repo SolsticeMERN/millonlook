@@ -106,7 +106,11 @@ const DEFAULT_SETTINGS: SiteSettingsMap = {
   steadfast_sandbox_mode: "1",
 };
 
-const DATA_DIR = path.join(process.cwd(), "data");
+const DATA_DIR =
+  process.env.DATABASE_DIR ||
+  (process.env.VERCEL
+    ? path.join("/tmp", "millonlook-data")
+    : path.join(process.cwd(), "data"));
 const DB_PATH = path.join(DATA_DIR, "millonlook.db");
 
 declare global {
@@ -322,7 +326,8 @@ function initializeSchemaAndSeed(db: DatabaseSync) {
     );
   }
 
-  const now = new Date().toISOString();
+  // Fixed seed timestamp so cold DB initialization never calls Date() during Next.js prerender
+  const now = "2026-12-06T00:00:00.000Z";
 
   // Seed default settings if missing
   const insertSetting = db.prepare(

@@ -20,6 +20,7 @@ export async function generateMetadata({
 }: {
   params: Promise<{ slug: string }>;
 }): Promise<Metadata> {
+  await connection();
   const { slug } = await params;
   const product = getProductBySlugFromDb(slug);
   if (!product) {
