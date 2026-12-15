@@ -125,6 +125,7 @@ export function getDb(): DatabaseSync {
 
   if (!globalThis.__millonlookDb) {
     const db = new DatabaseSync(DB_PATH);
+    db.exec("PRAGMA busy_timeout = 5000;");
     db.exec("PRAGMA journal_mode = WAL;");
     db.exec("PRAGMA foreign_keys = ON;");
     globalThis.__millonlookDb = db;
@@ -329,146 +330,185 @@ function initializeSchemaAndSeed(db: DatabaseSync) {
   // Fixed seed timestamp so cold DB initialization never calls Date() during Next.js prerender
   const now = "2026-12-06T00:00:00.000Z";
 
-  // Seed default settings if missing
-  const insertSetting = db.prepare(
-    "INSERT OR IGNORE INTO site_settings (key, value, updated_at) VALUES (?, ?, ?)"
-  );
-  for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
-    insertSetting.run(key, value, now);
-  }
+  db.exec("BEGIN IMMEDIATE;");
+  try {
+    // Seed default settings if missing
+    const insertSetting = db.prepare(
+      "INSERT OR IGNORE INTO site_settings (key, value, updated_at) VALUES (?, ?, ?)"
+    );
+    for (const [key, value] of Object.entries(DEFAULT_SETTINGS)) {
+      insertSetting.run(key, value, now);
+    }
 
-  // Seed default MILLON10 coupon if coupons table is empty
-  const couponCount = db
-    .prepare("SELECT COUNT(*) as cnt FROM coupons")
-    .get() as { cnt: number };
-  if (couponCount.cnt === 0) {
-    db.prepare(
-      `INSERT INTO coupons (code, discount_type, discount_value, min_order_amount, usage_count, max_uses, expires_at, is_active, created_at)
-       VALUES ('MILLON10', 'percent', 10, 0, 0, NULL, NULL, 1, ?)`
-    ).run(now);
-  }
+    // Seed default MILLON10 coupon if coupons table is empty
+    const couponCount = db
+      .prepare("SELECT COUNT(*) as cnt FROM coupons")
+      .get() as { cnt: number };
+    if (couponCount.cnt === 0) {
+      db.prepare(
+        `INSERT OR IGNORE INTO coupons (code, discount_type, discount_value, min_order_amount, usage_count, max_uses, expires_at, is_active, created_at)
+         VALUES ('MILLON10', 'percent', 10, 0, 0, NULL, NULL, 1, ?)`
+      ).run(now);
+    }
 
-  // Seed products from static catalog if empty
-  const productCountRow = db
-    .prepare("SELECT COUNT(*) as cnt FROM products")
-    .get() as { cnt: number };
-  if (productCountRow.cnt === 0) {
-    const brandMap: Record<string, { brandLine: string; qualityGrade: string }> = {
-      "luna-tote": { brandLine: "LV Inspired / Atelier", qualityGrade: "First Master Copy" },
-      "vela-crossbody": { brandLine: "Prada Inspired", qualityGrade: "First Master Copy" },
-      "solis-dome": { brandLine: "Chrisbella", qualityGrade: "China Imported" },
-      "aurelia-atelier": { brandLine: "Dior Inspired", qualityGrade: "First Master Copy" },
-      "noor-mini-tote": { brandLine: "Sufei", qualityGrade: "China Imported" },
-      "kora-crimson": { brandLine: "Vogue", qualityGrade: "First Master Copy" },
-      "mila-dome-noir": { brandLine: "Classic", qualityGrade: "China Imported" },
-      "sola-slim-crossbody": { brandLine: "Chrisbella", qualityGrade: "China Imported" },
-    };
-
-    const insertProduct = db.prepare(`
-      INSERT INTO products (
-        slug, name, silhouette, brand_line, quality_grade, category, category_label,
-        price, badge, short_tagline, description, details_json, dimensions_json,
-        care, editorial_images_json, is_active, sort_order, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
-    `);
-
-    const insertVariant = db.prepare(`
-      INSERT INTO product_variants (
-        id, product_id, sku, color_name, edition_label, color_hex, leather_finish,
-        image, gallery_images_json, stock_qty, low_stock_threshold, in_stock,
-        shipping_note, sort_order
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 3, ?, ?, ?)
-    `);
-
-    const insertMovement = db.prepare(`
-      INSERT INTO stock_movements (variant_id, product_name, delta, new_qty, reason, actor_name, created_at)
-      VALUES (?, ?, ?, ?, 'initial_seed', 'System Seed', ?)
-    `);
-
-    PRODUCTS.forEach((p, idx) => {
-      const meta = brandMap[p.slug] || {
-        brandLine: "Millonlook Atelier",
-        qualityGrade: "First Master Copy",
+    // Seed products from static catalog if empty
+    const productCountRow = db
+      .prepare("SELECT COUNT(*) as cnt FROM products")
+      .get() as { cnt: number };
+    if (productCountRow.cnt === 0) {
+      const brandMap: Record<string, { brandLine: string; qualityGrade: string }> = {
+        "luna-tote": { brandLine: "LV Inspired / Atelier", qualityGrade: "First Master Copy" },
+        "vela-crossbody": { brandLine: "Prada Inspired", qualityGrade: "First Master Copy" },
+        "solis-dome": { brandLine: "Chrisbella", qualityGrade: "China Imported" },
+        "aurelia-atelier": { brandLine: "Dior Inspired", qualityGrade: "First Master Copy" },
+        "noor-mini-tote": { brandLine: "Sufei", qualityGrade: "China Imported" },
+        "kora-crimson": { brandLine: "Vogue", qualityGrade: "First Master Copy" },
+        "mila-dome-noir": { brandLine: "Classic", qualityGrade: "China Imported" },
+        "sola-slim-crossbody": { brandLine: "Chrisbella", qualityGrade: "China Imported" },
       };
-      const res = insertProduct.run(
-        p.slug,
-        p.name,
-        p.silhouette,
-        meta.brandLine,
-        meta.qualityGrade,
-        p.category,
-        p.categoryLabel,
-        p.price,
-        p.badge ?? null,
-        p.shortTagline,
-        p.description,
-        JSON.stringify(p.details),
-        JSON.stringify(p.dimensions),
-        p.care,
-        JSON.stringify(p.editorialImages),
-        idx,
-        now,
+
+      const insertProduct = db.prepare(`
+        INSERT OR IGNORE INTO products (
+          slug, name, silhouette, brand_line, quality_grade, category, category_label,
+          price, badge, short_tagline, description, details_json, dimensions_json,
+          care, editorial_images_json, is_active, sort_order, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+      `);
+
+      const insertVariant = db.prepare(`
+        INSERT OR IGNORE INTO product_variants (
+          id, product_id, sku, color_name, edition_label, color_hex, leather_finish,
+          image, gallery_images_json, stock_qty, low_stock_threshold, in_stock,
+          shipping_note, sort_order
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 3, ?, ?, ?)
+      `);
+
+      const insertMovement = db.prepare(`
+        INSERT INTO stock_movements (variant_id, product_name, delta, new_qty, reason, actor_name, created_at)
+        VALUES (?, ?, ?, ?, 'initial_seed', 'System Seed', ?)
+      `);
+
+      PRODUCTS.forEach((p, idx) => {
+        const meta = brandMap[p.slug] || {
+          brandLine: "Millonlook Atelier",
+          qualityGrade: "First Master Copy",
+        };
+        const res = insertProduct.run(
+          p.slug,
+          p.name,
+          p.silhouette,
+          meta.brandLine,
+          meta.qualityGrade,
+          p.category,
+          p.categoryLabel,
+          p.price,
+          p.badge ?? null,
+          p.shortTagline,
+          p.description,
+          JSON.stringify(p.details),
+          JSON.stringify(p.dimensions),
+          p.care,
+          JSON.stringify(p.editorialImages),
+          idx,
+          now,
+          now
+        );
+        const productId = Number(res.lastInsertRowid);
+        if (productId > 0) {
+          p.variants.forEach((v, vIdx) => {
+            const stockQty = 14 - ((idx + vIdx) % 5) * 2;
+            const sku = `ML-${p.name.slice(0, 3).toUpperCase()}-${v.colorName
+              .replace(/[^A-Za-z]/g, "")
+              .slice(0, 3)
+              .toUpperCase()}${vIdx + 1}`;
+            insertVariant.run(
+              v.id,
+              productId,
+              sku,
+              v.colorName,
+              v.editionLabel,
+              v.colorHex,
+              v.leatherFinish,
+              v.image,
+              JSON.stringify(v.galleryImages),
+              stockQty,
+              v.inStock ? 1 : 0,
+              v.shippingNote,
+              vIdx
+            );
+            insertMovement.run(v.id, `${p.name} — ${v.colorName}`, stockQty, stockQty, now);
+          });
+        }
+      });
+    }
+
+    // Bootstrap single initial Owner account only when staff table is empty
+    const staffCountRow = db
+      .prepare("SELECT COUNT(*) as cnt FROM staff")
+      .get() as { cnt: number };
+    if (staffCountRow.cnt === 0) {
+      const bootstrapPassword =
+        process.env.INITIAL_OWNER_PASSWORD?.trim() || "Millonlook@2026";
+      db.prepare(`
+        INSERT OR IGNORE INTO staff (full_name, email, phone, role, password_hash, is_active, created_at)
+        VALUES (?, ?, ?, ?, ?, 1, ?)
+      `).run(
+        "Shakil Sarker (Owner)",
+        "owner@millonlook.com",
+        "01711000001",
+        "owner",
+        hashPassword(bootstrapPassword),
         now
       );
-      const productId = Number(res.lastInsertRowid);
-      p.variants.forEach((v, vIdx) => {
-        const stockQty = 14 - ((idx + vIdx) % 5) * 2;
-        const sku = `ML-${p.name.slice(0, 3).toUpperCase()}-${v.colorName
-          .replace(/[^A-Za-z]/g, "")
-          .slice(0, 3)
-          .toUpperCase()}${vIdx + 1}`;
-        insertVariant.run(
-          v.id,
-          productId,
-          sku,
-          v.colorName,
-          v.editionLabel,
-          v.colorHex,
-          v.leatherFinish,
-          v.image,
-          JSON.stringify(v.galleryImages),
-          stockQty,
-          v.inStock ? 1 : 0,
-          v.shippingNote,
-          vIdx
+    }
+
+    const ownerRow = db
+      .prepare("SELECT id FROM staff ORDER BY id ASC LIMIT 1")
+      .get() as { id: number } | undefined;
+    const defaultStaffId = ownerRow ? Number(ownerRow.id) : null;
+
+    // Seed sample Bangladesh orders & customers only if orders table is empty (idempotent on customer phone)
+    const orderCountRow = db
+      .prepare("SELECT COUNT(*) as cnt FROM orders")
+      .get() as { cnt: number };
+    if (orderCountRow.cnt === 0) {
+      const insertCustomer = db.prepare(`
+        INSERT OR IGNORE INTO customers (full_name, phone, email, address, zone, notes, tags, total_orders, total_spent, last_order_at, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const selectCustomerByPhone = db.prepare(
+        "SELECT id FROM customers WHERE phone = ?"
+      );
+
+      const ensureCustomer = (
+        fullName: string,
+        phone: string,
+        email: string,
+        address: string,
+        zone: string,
+        notes: string,
+        tags: string,
+        totalOrders: number,
+        totalSpent: number
+      ): number => {
+        insertCustomer.run(
+          fullName,
+          phone,
+          email,
+          address,
+          zone,
+          notes,
+          tags,
+          totalOrders,
+          totalSpent,
+          now,
+          now
         );
-        insertMovement.run(v.id, `${p.name} — ${v.colorName}`, stockQty, stockQty, now);
-      });
-    });
-  }
+        const row = selectCustomerByPhone.get(phone) as { id: number };
+        return Number(row.id);
+      };
 
-  // Bootstrap single initial Owner account only when staff table is empty
-  const staffCountRow = db
-    .prepare("SELECT COUNT(*) as cnt FROM staff")
-    .get() as { cnt: number };
-  if (staffCountRow.cnt === 0) {
-    const bootstrapPassword =
-      process.env.INITIAL_OWNER_PASSWORD?.trim() || "Millonlook@2026";
-    db.prepare(`
-      INSERT INTO staff (full_name, email, phone, role, password_hash, is_active, created_at)
-      VALUES (?, ?, ?, ?, ?, 1, ?)
-    `).run(
-      "Shakil Sarker (Owner)",
-      "owner@millonlook.com",
-      "01711000001",
-      "owner",
-      hashPassword(bootstrapPassword),
-      now
-    );
-  }
-
-  // Seed sample Bangladesh orders & customers if empty so dashboard is immediately actionable
-  const orderCountRow = db
-    .prepare("SELECT COUNT(*) as cnt FROM orders")
-    .get() as { cnt: number };
-  if (orderCountRow.cnt === 0) {
-    const insertCustomer = db.prepare(`
-      INSERT INTO customers (full_name, phone, email, address, zone, notes, tags, total_orders, total_spent, last_order_at, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    const c1 = Number(
-      insertCustomer.run(
+      const c1 = ensureCustomer(
         "Farhana Rahman",
         "01712345678",
         "farhana.r@example.com",
@@ -477,14 +517,10 @@ function initializeSchemaAndSeed(db: DatabaseSync) {
         "Prefers afternoon delivery call",
         "VIP,Repeat",
         2,
-        11060,
-        now,
-        now
-      ).lastInsertRowid
-    );
+        11060
+      );
 
-    const c2 = Number(
-      insertCustomer.run(
+      const c2 = ensureCustomer(
         "Maliha Chowdhury",
         "01819876543",
         "",
@@ -493,14 +529,10 @@ function initializeSchemaAndSeed(db: DatabaseSync) {
         "Check color accuracy before dispatch",
         "COD Verified",
         1,
-        5520,
-        now,
-        now
-      ).lastInsertRowid
-    );
+        5520
+      );
 
-    const c3 = Number(
-      insertCustomer.run(
+      const c3 = ensureCustomer(
         "Tasnim Akter",
         "01922334455",
         "",
@@ -509,31 +541,27 @@ function initializeSchemaAndSeed(db: DatabaseSync) {
         "",
         "New",
         1,
-        4970,
-        now,
-        now
-      ).lastInsertRowid
-    );
+        4970
+      );
 
-    const insertOrder = db.prepare(`
-      INSERT INTO orders (
-        order_number, customer_id, customer_name, customer_phone, customer_address,
-        delivery_zone, delivery_fee, subtotal, discount_amount, promo_code,
-        total_amount, cod_amount, payment_method, bkash_trx, order_status,
-        courier_provider, courier_consignment_id, courier_tracking_code, courier_status,
-        courier_sent_at, assigned_staff_id, internal_note, customer_note, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
+      const insertOrder = db.prepare(`
+        INSERT OR IGNORE INTO orders (
+          order_number, customer_id, customer_name, customer_phone, customer_address,
+          delivery_zone, delivery_fee, subtotal, discount_amount, promo_code,
+          total_amount, cod_amount, payment_method, bkash_trx, order_status,
+          courier_provider, courier_consignment_id, courier_tracking_code, courier_status,
+          courier_sent_at, assigned_staff_id, internal_note, customer_note, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
 
-    const insertOrderItem = db.prepare(`
-      INSERT INTO order_items (
-        order_id, product_slug, variant_id, product_name, edition_label,
-        color_name, unit_price, quantity, image
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
+      const insertOrderItem = db.prepare(`
+        INSERT INTO order_items (
+          order_id, product_slug, variant_id, product_name, edition_label,
+          color_name, unit_price, quantity, image
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
 
-    const o1 = Number(
-      insertOrder.run(
+      const o1Res = insertOrder.run(
         "ML-104821",
         c1,
         "Farhana Rahman",
@@ -554,27 +582,27 @@ function initializeSchemaAndSeed(db: DatabaseSync) {
         "",
         "",
         null,
-        3,
+        defaultStaffId,
         "Ready for 1-click Steadfast parcel push",
         "Please call 15 mins before arriving",
         now,
         now
-      ).lastInsertRowid
-    );
-    insertOrderItem.run(
-      o1,
-      "luna-tote",
-      "luna-camel",
-      "LUNA",
-      "EDITION TEXTURED CAMEL",
-      "Camel",
-      5800,
-      1,
-      "/images/bag-luna-camel.jpg"
-    );
+      );
+      if (Number(o1Res.changes) > 0) {
+        insertOrderItem.run(
+          Number(o1Res.lastInsertRowid),
+          "luna-tote",
+          "luna-camel",
+          "LUNA",
+          "EDITION TEXTURED CAMEL",
+          "Camel",
+          5800,
+          1,
+          "/images/bag-luna-camel.jpg"
+        );
+      }
 
-    const o2 = Number(
-      insertOrder.run(
+      const o2Res = insertOrder.run(
         "ML-104822",
         c2,
         "Maliha Chowdhury",
@@ -600,22 +628,22 @@ function initializeSchemaAndSeed(db: DatabaseSync) {
         "",
         now,
         now
-      ).lastInsertRowid
-    );
-    insertOrderItem.run(
-      o2,
-      "solis-dome",
-      "solis-taupe",
-      "SOLIS",
-      "EDITION TEXTURED STONE TAUPE",
-      "Stone Taupe",
-      5400,
-      1,
-      "/images/bag-solis-taupe.jpg"
-    );
+      );
+      if (Number(o2Res.changes) > 0) {
+        insertOrderItem.run(
+          Number(o2Res.lastInsertRowid),
+          "solis-dome",
+          "solis-taupe",
+          "SOLIS",
+          "EDITION TEXTURED STONE TAUPE",
+          "Stone Taupe",
+          5400,
+          1,
+          "/images/bag-solis-taupe.jpg"
+        );
+      }
 
-    const o3 = Number(
-      insertOrder.run(
+      const o3Res = insertOrder.run(
         "ML-104819",
         c3,
         "Tasnim Akter",
@@ -636,24 +664,31 @@ function initializeSchemaAndSeed(db: DatabaseSync) {
         "SF-ML104819",
         "in_review",
         now,
-        3,
+        defaultStaffId,
         "Full payment verified via bKash",
         "",
         now,
         now
-      ).lastInsertRowid
-    );
-    insertOrderItem.run(
-      o3,
-      "noor-mini-tote",
-      "noor-obsidian",
-      "NOOR",
-      "EDITION TEXTURED OBSIDIAN",
-      "Obsidian",
-      4900,
-      1,
-      "/images/bag-luna-obsidian.jpg"
-    );
+      );
+      if (Number(o3Res.changes) > 0) {
+        insertOrderItem.run(
+          Number(o3Res.lastInsertRowid),
+          "noor-mini-tote",
+          "noor-obsidian",
+          "NOOR",
+          "EDITION TEXTURED OBSIDIAN",
+          "Obsidian",
+          4900,
+          1,
+          "/images/bag-luna-obsidian.jpg"
+        );
+      }
+    }
+
+    db.exec("COMMIT;");
+  } catch (err) {
+    db.exec("ROLLBACK;");
+    throw err;
   }
 }
 
